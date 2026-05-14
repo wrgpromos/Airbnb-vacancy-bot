@@ -144,7 +144,7 @@ async function runAgenticLoop({ systemPrompt, userPrompt, tools, label, maxItera
     log(`[${label}] API call #${iteration} …`);
 
     const response = await createMessageWithRetry({
-      model: 'claude-sonnet-4-20250514',
+      model: 'claude-sonnet-4-6',
       max_tokens: 4096,
       system,
       ...(cachedTools.length > 0 ? { tools: cachedTools } : {}),
