@@ -218,8 +218,7 @@ async function runVacancyOfferWorkflow() {
 
   log('================================================================');
   log('  Spooner House — Evening Gap-Offer Workflow');
-  log(`  Today: ${today}  |  Scanning gaps through: ${horizon} (30 days)`);
-  log(`  Last-minute layer: ${tomorrow}`);
+  log(`  Today: ${today}  |  Scanning reservations through: ${horizon} (30 days)`);
   if (DRY_RUN) log('  ⚠️  DRY RUN — no messages will be sent');
   log('================================================================');
 
@@ -249,17 +248,18 @@ async function runVacancyOfferWorkflow() {
     `as if you personally know them and are delighted they chose Spooner House.`;
 
   // ── Phase 1: Data gathering ───────────────────────────────────────────────
-  // Claude fetches all reservation data, finds 1-night gaps, checks last-minute
-  // calendars, and returns a COMPACT JSON summary. We then discard this entire
-  // conversation; Phase 2 starts fresh with only the small JSON object.
+  // Claude fetches reservations across the 30-day window, then for each one
+  // checks whether the night AFTER checkout (extension opportunity) or the
+  // night BEFORE check-in (early-arrival opportunity) is vacant. Returns a
+  // compact JSON summary. We then discard this entire conversation; Phase 2
+  // starts fresh with only the small JSON object.
 
   const phase1Prompt =
-    `Gather opportunity data for Spooner House's nightly gap-offer workflow.\n\n` +
+    `Gather opportunity data for Spooner House's nightly vacancy-offer workflow.\n\n` +
 
     `EFFICIENCY: You do not have a get-reservation tool. Use only the data returned by ` +
-    `get-reservations. If nightlyRate is not present in the list data, set it to null — ` +
-    `gap detection only needs check-in/out dates. Always populate checkinDate and checkoutDate ` +
-    `from the list data (they are always present).\n\n` +
+    `get-reservations. If nightlyRate is not present in the list data, set it to null. ` +
+    `Always populate checkinDate and checkoutDate from the list data (they are always present).\n\n` +
 
     `**Step 1 — Get properties**\n` +
     `Fetch all properties.\n\n` +
@@ -268,29 +268,32 @@ async function runVacancyOfferWorkflow() {
     `Fetch ALL reservations across all properties for this window. Use per_page:100 to maximise ` +
     `results per call. IMPORTANT: check the response for pagination metadata — if there are more ` +
     `pages, keep fetching until you have every reservation. Missing even one reservation will cause ` +
-    `a gap to go undetected.\n` +
-    `Once you have the complete list, sort by check-in date per property. ` +
-    `Find every consecutive pair (A, B) where A's checkout_date is exactly one night before ` +
-    `B's check_in_date. These are GAP CANDIDATES — do not add them to the gaps list yet.\n\n` +
+    `an opportunity to go undetected.\n\n` +
 
-    `**Step 2b — Verify each gap candidate with the calendar**\n` +
-    `For each gap candidate, call get-property-calendar for that specific property on the gap night.\n` +
-    `- If the calendar shows that night as available/vacant → confirmed gap, add to the gaps list.\n` +
-    `- If blocked or unavailable → false gap, discard silently.\n` +
+    `**Step 3 — Identify candidate opportunities**\n` +
+    `Walk through every reservation in the 30-day window and build two independent candidate lists:\n` +
+    `  a) OUTGOING candidates — every reservation whose checkout_date falls between ${today} and ${horizon} (inclusive). ` +
+    `The candidate vacancy night for this reservation is the night that STARTS on its checkout_date.\n` +
+    `  b) INCOMING candidates — every reservation whose check_in_date falls between ${today} and ${horizon} (inclusive). ` +
+    `The candidate vacancy night for this reservation is the night that ENDS on its check_in_date ` +
+    `(i.e. the night starting one calendar day before check_in_date).\n` +
+    `A single reservation can appear in both lists. These two lists are independent — do NOT try to ` +
+    `pair them up into gaps.\n\n` +
+
+    `**Step 4 — Verify each candidate with the calendar**\n` +
+    `For each candidate, call get-property-calendar for that property on the candidate vacancy night.\n` +
+    `- If the calendar shows that night as available/vacant → confirmed opportunity, add to the corresponding list.\n` +
+    `- If blocked or unavailable → discard silently.\n` +
     `This step is essential: Spooner House uses parent-child properties in Hospitable. A booking ` +
     `on the parent (full house) blocks the children (individual rooms) and vice versa. The calendar ` +
     `already reflects all of these blocking rules — it is the source of truth for whether a night ` +
     `is genuinely available to sell.\n\n` +
 
-    `**Step 3 — Last-minute check (${tomorrow})**\n` +
-    `For each property that has a checkout on ${tomorrow} AND is NOT already covered by a gap ` +
-    `found in Step 2, check the property calendar for ${tomorrow}. If vacant, add to lastMinute.\n\n` +
-
-    `**Step 4 — Check message history for each identified reservation**\n` +
-    `For every reservation appearing in the gap or lastMinute lists, call get-reservation-messages ` +
-    `to fetch that reservation's conversation history. Look for any previous messages from us ` +
-    `that offered an early arrival, extended stay, or extra night at a discount. Summarise what ` +
-    `happened into a "priorOffer" object:\n` +
+    `**Step 5 — Check message history for each confirmed opportunity**\n` +
+    `For every reservation appearing in either list, call get-reservation-messages to fetch that ` +
+    `reservation's conversation history. Look for any previous messages from us that offered an ` +
+    `early arrival, extended stay, or extra night at a discount. Summarise what happened into a ` +
+    `"priorOffer" object:\n` +
     `  - null if no such offer was ever sent\n` +
     `  - { "sentAt": "YYYY-MM-DD", "guestReplied": false } if we sent an offer and heard nothing back\n` +
     `  - { "sentAt": "YYYY-MM-DD", "guestReplied": true, "outcome": "declined" } if they said no\n` +
@@ -298,22 +301,32 @@ async function runVacancyOfferWorkflow() {
 
     `Return ONLY the following JSON — no other text, no markdown fences, no explanation:\n` +
     `{\n` +
-    `  "gaps": [\n` +
+    `  "outgoingOffers": [\n` +
     `    {\n` +
-    `      "gapNight": "YYYY-MM-DD",\n` +
+    `      "vacantNight": "YYYY-MM-DD (the night that starts on checkoutDate)",\n` +
     `      "propertyName": "string",\n` +
-    `      "outgoing": { "reservationId": "string", "guestName": "string", "checkinDate": "YYYY-MM-DD (REQUIRED — always populate from reservation list data)", "checkoutDate": "YYYY-MM-DD (REQUIRED)", "nightlyRate": 0, "priorOffer": null },\n` +
-    `      "incoming": { "reservationId": "string", "guestName": "string", "checkinDate": "YYYY-MM-DD (REQUIRED)", "nightlyRate": 0, "priorOffer": null }\n` +
+    `      "reservationId": "string",\n` +
+    `      "guestName": "string",\n` +
+    `      "checkinDate": "YYYY-MM-DD (REQUIRED — always populate from reservation list data)",\n` +
+    `      "checkoutDate": "YYYY-MM-DD (REQUIRED)",\n` +
+    `      "nightlyRate": 0,\n` +
+    `      "priorOffer": null\n` +
     `    }\n` +
     `  ],\n` +
-    `  "lastMinute": [\n` +
+    `  "incomingOffers": [\n` +
     `    {\n` +
+    `      "vacantNight": "YYYY-MM-DD (the night that ends on checkinDate)",\n` +
     `      "propertyName": "string",\n` +
-    `      "outgoing": { "reservationId": "string", "guestName": "string", "checkinDate": "YYYY-MM-DD (REQUIRED)", "checkoutDate": "YYYY-MM-DD (REQUIRED)", "nightlyRate": 0, "priorOffer": null }\n` +
+    `      "reservationId": "string",\n` +
+    `      "guestName": "string",\n` +
+    `      "checkinDate": "YYYY-MM-DD (REQUIRED)",\n` +
+    `      "checkoutDate": "YYYY-MM-DD (REQUIRED)",\n` +
+    `      "nightlyRate": 0,\n` +
+    `      "priorOffer": null\n` +
     `    }\n` +
     `  ]\n` +
     `}\n` +
-    `If there are no opportunities tonight, return exactly: {"gaps":[],"lastMinute":[]}`;
+    `If there are no opportunities tonight, return exactly: {"outgoingOffers":[],"incomingOffers":[]}`;
 
 
   log('\n── Phase 1: Data gathering ─────────────────────────────────────────');
@@ -335,49 +348,48 @@ async function runVacancyOfferWorkflow() {
     throw err;
   }
 
-  const gapData = extractJSON(phase1Output);
-  if (!gapData) {
+  const opportunityData = extractJSON(phase1Output);
+  if (!opportunityData) {
     log('ERROR: Phase 1 did not return parseable JSON. Aborting.');
     log('Raw Phase 1 output:');
     console.log(phase1Output);
     return;
   }
 
-  const gapCount        = gapData.gaps?.length ?? 0;
-  const lastMinuteCount = gapData.lastMinute?.length ?? 0;
-  log(`Phase 1 complete — gaps found: ${gapCount}  last-minute: ${lastMinuteCount}`);
+  const outgoingCount = opportunityData.outgoingOffers?.length ?? 0;
+  const incomingCount = opportunityData.incomingOffers?.length ?? 0;
+  log(`Phase 1 complete — outgoing offers: ${outgoingCount}  incoming offers: ${incomingCount}`);
 
-  if (gapCount + lastMinuteCount === 0) {
+  if (outgoingCount + incomingCount === 0) {
     log('No opportunities tonight — nothing to send. All done.');
     return;
   }
 
   // ── Phase 2: Message sending ──────────────────────────────────────────────
   // Fresh context — Phase 1's large reservation data is gone.
-  // Claude receives only the compact gap JSON and writes/sends the messages.
+  // Claude receives only the compact opportunity JSON and writes/sends the messages.
 
   const fmtRate = r => r != null ? `$${r}/night` : `rate unknown (look up with get-reservation)`;
 
-  const gapLines = (gapData.gaps ?? []).map(g =>
-    `  • Gap night ${g.gapNight} — ${g.propertyName}\n` +
-    `      Outgoing: ${g.outgoing.guestName} (reservation ${g.outgoing.reservationId}, ${fmtRate(g.outgoing.nightlyRate)}, checks out ${g.outgoing.checkoutDate}, checkin ${g.outgoing.checkinDate})\n` +
-    `      Incoming: ${g.incoming.guestName} (reservation ${g.incoming.reservationId}, ${fmtRate(g.incoming.nightlyRate)}, checks in ${g.incoming.checkinDate})`
+  const outgoingLines = (opportunityData.outgoingOffers ?? []).map(o =>
+    `  • Vacant night ${o.vacantNight} — ${o.propertyName}\n` +
+    `      ${o.guestName} (reservation ${o.reservationId}, ${fmtRate(o.nightlyRate)}, checkin ${o.checkinDate}, checks out ${o.checkoutDate})`
   ).join('\n');
 
-  const lastMinuteLines = (gapData.lastMinute ?? []).map(lm =>
-    `  • Tomorrow ${lm.outgoing.checkoutDate} — ${lm.propertyName}\n` +
-    `      Outgoing: ${lm.outgoing.guestName} (reservation ${lm.outgoing.reservationId}, ${fmtRate(lm.outgoing.nightlyRate)}, checkin ${lm.outgoing.checkinDate})`
+  const incomingLines = (opportunityData.incomingOffers ?? []).map(o =>
+    `  • Vacant night ${o.vacantNight} — ${o.propertyName}\n` +
+    `      ${o.guestName} (reservation ${o.reservationId}, ${fmtRate(o.nightlyRate)}, checks in ${o.checkinDate})`
   ).join('\n');
 
   const phase2Prompt =
-    `Tonight's gap-offer opportunities for Spooner House:\n\n` +
+    `Tonight's vacancy-offer opportunities for Spooner House:\n\n` +
 
-    (gapLines
-      ? `GAPS — 1-night vacancy between consecutive reservations (send 2 messages each):\n${gapLines}\n\n`
+    (outgoingLines
+      ? `OUTGOING — reservation checking out with the following night vacant (offer to extend by 1 night at 20% off):\n${outgoingLines}\n\n`
       : '') +
 
-    (lastMinuteLines
-      ? `LAST-MINUTE — checkout tomorrow, room vacant tomorrow night (send 1 message each):\n${lastMinuteLines}\n\n`
+    (incomingLines
+      ? `INCOMING — reservation checking in with the prior night vacant (offer to arrive 1 night early at 20% off):\n${incomingLines}\n\n`
       : '') +
 
     `If any guest's nightlyRate is null, call get-reservation with include=financials for ` +
@@ -388,12 +400,11 @@ async function runVacancyOfferWorkflow() {
         `every message you would send, clearly labelled by guest and reservation ID.\n\n`
       : `Please send all messages now using send-reservation-message.\n\n`) +
 
-    `For each GAP send two messages:\n` +
-    `  a) To the OUTGOING guest: offer to extend their stay one more night (the gap night) at 20% off.\n` +
-    `  b) To the INCOMING guest: let them know there is an unexpected night available if they want to arrive early, at 20% off.\n\n` +
+    `For each OUTGOING opportunity send one message to the guest offering to extend their stay ` +
+    `by one more night (the vacant night that starts on their checkout date) at 20% off.\n\n` +
 
-    `For each LAST-MINUTE opportunity send one message:\n` +
-    `  a) To the OUTGOING guest: offer to extend their stay one more night at 20% off.\n\n` +
+    `For each INCOMING opportunity send one message to the guest letting them know the night ` +
+    `before their check-in is available if they want to arrive a night early, at 20% off.\n\n` +
 
     `Today's date is ${today}.\n\n` +
     `TIMING RULE for outgoing guests (extension offers only):\n` +
@@ -403,7 +414,7 @@ async function runVacancyOfferWorkflow() {
     `the bot runs every night, so it will naturally reach them once they've had a night to settle in.\n` +
     `EXCEPTION: if the guest's checkoutDate is ${tomorrow} (i.e. tonight is their last night), ` +
     `send the offer regardless of when they checked in — this is the only window available for ` +
-    `one-night stays and short stays where the gap falls right after checkout.\n` +
+    `one-night stays and short stays.\n` +
     `This rule does NOT apply to incoming guests (arrive-early offers) — those can go out at any time.\n\n` +
     `Before sending each message, check the guest's priorOffer field:\n` +
     `- priorOffer is null → send a normal first-time offer\n` +
@@ -424,7 +435,7 @@ async function runVacancyOfferWorkflow() {
     `- Incoming guests: frame as an unexpected night available if they want to come early\n\n` +
 
     `After ${DRY_RUN ? 'writing all messages' : 'sending all messages'}, provide a brief summary ` +
-    `listing each guest contacted, their property, and the gap/last-minute night.\n` +
+    `listing each guest contacted, their property, and the vacant night.\n` +
     (DRY_RUN ? `\nTHIS WAS A DRY RUN — no messages were sent.` : '');
 
   log('\n── Phase 2: Message sending ─────────────────────────────────────────');
