@@ -1,13 +1,13 @@
 # Gap Offer Bot
 
-Runs every evening and proactively fills single-night gaps across all upcoming reservations — up to 30 days out. For every 1-night gap between consecutive bookings, it messages both the outgoing guest (extend your stay) and the incoming guest (arrive a night early), each at 20% off. A last-minute layer also catches any same-night vacancies not already handled.
+Runs every evening and proactively fills single-night vacancies adjacent to upcoming reservations — up to 30 days out. For every reservation checking out in the next 30 days where the following night is vacant, it messages the outgoing guest with an offer to extend their stay by one night at 20% off. For every reservation checking in within the next 30 days where the prior night is vacant, it messages the incoming guest with an offer to arrive a night early at 20% off.
 
 ## How it works
 
 1. Fetches all properties from Hospitable
-2. For each property, fetches all reservations over the next 30 days and finds consecutive pairs with exactly one vacant night between them
-3. For each gap, sends two warm personal messages at 20% off — one to the outgoing guest offering to extend, one to the incoming guest offering to arrive early
-4. As a last-minute layer, checks tomorrow's checkouts — any room not already handled by the gap scan gets a last-minute extension offer
+2. For each property, fetches all reservations over the next 30 days
+3. For every reservation checking out in that window, checks the property calendar for the night starting on the checkout date — if vacant, sends the outgoing guest a warm personal message offering to extend their stay by one night at 20% off
+4. For every reservation checking in within that window, checks the property calendar for the night before check-in — if vacant, sends the incoming guest a warm personal message offering to arrive a night early at 20% off
 5. Checks conversation history before sending — skips guests who already have an unreplied offer or have declined; sends a warm follow-up only if they showed interest
 6. Applies a timing rule: extension offers only go to guests who have already been there at least one night (or are checking out tomorrow — their only window)
 
@@ -75,7 +75,7 @@ Railway's **Logs** tab will show timestamped output like:
 
 ```
 [2025-05-11T23:00:01.123Z] Spooner House — Evening Gap-Offer Workflow
-[2025-05-11T23:00:01.124Z] Today: 2025-05-11  |  Scanning gaps through: 2025-06-10 (30 days)
+[2025-05-11T23:00:01.124Z] Today: 2025-05-11  |  Scanning reservations through: 2025-06-10 (30 days)
 [2025-05-11T23:00:01.125Z] Fetching Hospitable MCP tools …
 
 ── Phase 1: Data gathering ──────────────────────────────────────────
@@ -84,16 +84,16 @@ Railway's **Logs** tab will show timestamped output like:
   → MCP: get-properties  {}
 [2025-05-11T23:00:06.891Z] [phase1] API call #2 …
 ...
-[2025-05-11T23:00:18.001Z] Phase 1 complete — gaps found: 1  last-minute: 0
+[2025-05-11T23:00:18.001Z] Phase 1 complete — outgoing offers: 1  incoming offers: 1
 
 ── Phase 2: Message sending ─────────────────────────────────────────
 [2025-05-11T23:00:18.002Z] [phase2] API call #1 …
 [2025-05-11T23:00:22.441Z] [phase2] stop:end_turn  in:821  out:243  cache_write:612  cache_read:0
 
 ─── Workflow summary ────────────────────────────────────────────────
-Gap night May 21 — Gates Room
-  → Outgoing offer sent to Gabriela De Lima ✓
-  → Incoming offer sent to Riccardo Gulia ✓
+Vacant night May 21 — Gates Room
+  → Outgoing extension offer sent to Gabriela De Lima ✓
+  → Incoming early-arrival offer sent to Riccardo Gulia ✓
 [2025-05-11T23:00:22.442Z] Vacancy offer workflow completed successfully.
 ```
 
