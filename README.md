@@ -1,4 +1,4 @@
-# Spooner House — Gap Offer Bot
+# Gap Offer Bot
 
 Runs every evening and proactively fills single-night gaps across all upcoming reservations — up to 30 days out. For every 1-night gap between consecutive bookings, it messages both the outgoing guest (extend your stay) and the incoming guest (arrive a night early), each at 20% off. A last-minute layer also catches any same-night vacancies not already handled.
 
